@@ -225,7 +225,7 @@
             <input type="file" id="bookCover" accept="image/*">
         </div>
 
-        <button id="addBookBtn">Add to the Library</button>
+        <button id="addBookBtn" type="button">Add to the Library</button>
     </div>
 
     <!-- Search Section -->
@@ -238,186 +238,233 @@
 
     <div id="libraryDisplay" class="library-display"></div>
 
-   <!-- Load Supabase JS Client Library -->
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <!-- Load Supabase JS Client Library -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 
-<script>
-    // Initialize Supabase Client with your project credentials
-    const SUPABASE_URL = 'https://xblhmmvytpqipwwwseru.supabase.co';
-    const SUPABASE_ANON_KEY = 'sb_publishable_mM6ayBpoXPT3of_8kN4tUw_1tRX_MHg';
-    const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    <script>
+        const SUPABASE_URL = 'https://xblhmmvytpqipwwwseru.supabase.co';
+        const SUPABASE_ANON_KEY = 'sb_publishable_mM6ayBpoXPT3of_8kN4tUw_1tRX_MHg';
+        const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
-    document.addEventListener('DOMContentLoaded', fetchAndRenderLibrary);
+        const FALLBACK_COVER = 'data:image/svg+xml;utf8,' + encodeURIComponent(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="150" viewBox="0 0 100 150">' +
+            '<rect width="100" height="150" fill="#1a0729"/>' +
+            '<text x="50" y="72" fill="#f7d56b" font-family="sans-serif" font-size="12" text-anchor="middle">No Cover</text>' +
+            '</svg>'
+        );
 
-    // Add a New Book
-    document.getElementById('addBookBtn').addEventListener('click', async function() {
-        const titleInput = document.getElementById('bookTitle');
-        const reviewInput = document.getElementById('bookReview');
-        const relationInput = document.getElementById('cosmicRelation');
-        const ratingInput = document.getElementById('bookRating');
-        const coverInput = document.getElementById('bookCover');
+        document.addEventListener('DOMContentLoaded', fetchAndRenderLibrary);
 
-        const title = titleInput.value.trim();
-        const review = reviewInput.value.trim();
-        const relation = relationInput.value.trim();
-        const rating = parseInt(ratingInput.value, 10);
-
-        if (!title || !review || !relation || isNaN(rating)) {
-            alert("Please fill in all cosmic data points.");
-            return;
+        function generateUniqueFileName(file) {
+            const rawExt = (file.name.split('.').pop() || 'png').toLowerCase().replace(/[^a-z0-9]/g, '');
+            const ext = rawExt || 'png';
+            const uniqueId = (window.crypto && typeof window.crypto.randomUUID === 'function')
+                ? window.crypto.randomUUID()
+                : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            return `${uniqueId}.${ext}`;
         }
 
-        let coverUrl = 'https://via.placeholder.com/100x150?text=No+Cover';
+        // Add a New Book
+        document.getElementById('addBookBtn').addEventListener('click', async function() {
+            const addBtn = this;
+            const titleInput = document.getElementById('bookTitle');
+            const reviewInput = document.getElementById('bookReview');
+            const relationInput = document.getElementById('cosmicRelation');
+            const ratingInput = document.getElementById('bookRating');
+            const coverInput = document.getElementById('bookCover');
 
-        // Upload Cover Image to Supabase Storage if Selected
-        if (coverInput.files && coverInput.files[0]) {
-            const file = coverInput.files[0];
-            const fileExt = file.name.split('.').pop();
-            const fileName = `${Date.now()}.${fileExt}`;
+            const title = titleInput.value.trim();
+            const review = reviewInput.value.trim();
+            const relation = relationInput.value.trim();
+            const rating = parseInt(ratingInput.value, 10);
 
-            const { data: storageData, error: storageError } = await supabase.storage
-                .from('book-covers')
-                .upload(fileName, file);
+            if (!title || !review || !relation) {
+                alert("Please fill in the title, review, and cosmic relation.");
+                return;
+            }
 
-            if (storageError) {
-                console.error('Storage Upload Error:', storageError);
+            if (isNaN(rating) || rating < 1 || rating > 5) {
+                alert("Please enter a rating between 1 and 5 cosmic stars.");
+                return;
+            }
+
+            addBtn.disabled = true;
+            let coverUrl = FALLBACK_COVER;
+
+            try {
+                // Upload Cover Image to Supabase Storage if Selected
+                if (coverInput.files && coverInput.files[0]) {
+                    const file = coverInput.files[0];
+                    const fileName = generateUniqueFileName(file);
+
+                    const { error: storageError } = await supabase.storage
+                        .from('book-covers')
+                        .upload(fileName, file, {
+                            contentType: file.type || undefined,
+                            upsert: false
+                        });
+
+                    if (storageError) {
+                        console.error('Storage Upload Error:', storageError);
+                        const saveWithoutCover = confirm(
+                            `Cover upload failed (${storageError.message}). Save the book with a default cover instead?`
+                        );
+                        if (!saveWithoutCover) {
+                            return;
+                        }
+                    } else {
+                        const { data: publicUrlData } = supabase.storage
+                            .from('book-covers')
+                            .getPublicUrl(fileName);
+                        if (publicUrlData && publicUrlData.publicUrl) {
+                            coverUrl = publicUrlData.publicUrl;
+                        }
+                    }
+                }
+
+                // Insert Record into Supabase PostgreSQL Table
+                const { error } = await supabase
+                    .from('books')
+                    .insert([{ title, review, relation, rating, cover_url: coverUrl }]);
+
+                if (error) {
+                    alert("Error adding book: " + error.message);
+                } else {
+                    titleInput.value = '';
+                    reviewInput.value = '';
+                    relationInput.value = '';
+                    ratingInput.value = '';
+                    coverInput.value = '';
+                    await fetchAndRenderLibrary();
+                }
+            } finally {
+                addBtn.disabled = false;
+            }
+        });
+
+        // Fetch Books from Database & Render to UI
+        async function fetchAndRenderLibrary() {
+            const library = document.getElementById('libraryDisplay');
+            library.innerHTML = '<p style="color: var(--portal-teal);">Fetching cosmic archives...</p>';
+
+            const { data: books, error } = await supabase
+                .from('books')
+                .select('*')
+                .order('id', { ascending: false });
+
+            library.innerHTML = '';
+
+            if (error) {
+                console.error('Fetch Error:', error);
+                library.innerHTML = `<p style="color: #ff5555;">Failed to load library records: ${escapeHTML(error.message)}</p>`;
+                return;
+            }
+
+            if (!books || books.length === 0) {
+                library.innerHTML = '<p style="color: var(--portal-teal);">No books stored in the archive yet.</p>';
+                return;
+            }
+
+            books.forEach(book => {
+                const card = document.createElement('div');
+                card.className = 'book-card';
+                card.dataset.title = (book.title || '').toLowerCase();
+                card.dataset.review = (book.review || '').toLowerCase();
+                card.dataset.relation = (book.relation || '').toLowerCase();
+
+                const safeIdAttr = escapeHTML(String(book.id));
+                const safeCoverSrc = escapeHTML(book.cover_url || FALLBACK_COVER);
+                const starCount = Math.max(1, Math.min(5, parseInt(book.rating, 10) || 5));
+
+                card.innerHTML = `
+                    <img class="book-cover" src="${safeCoverSrc}" alt="Cover for ${escapeHTML(book.title)}">
+                    <h3 class="book-title">${escapeHTML(book.title)}</h3>
+                    <p class="star-rating">${'★'.repeat(starCount)}</p>
+                    <p class="review-text">${escapeHTML(book.review)}</p>
+                    <p class="cosmic-relation">Infinity Relation: ${escapeHTML(book.relation)}</p>
+                    <div class="card-actions">
+                        <button class="edit-btn" type="button" onclick="editBook('${safeIdAttr}')">Edit</button>
+                        <button class="delete-btn" type="button" onclick="removeBook('${safeIdAttr}')">Remove</button>
+                    </div>
+                `;
+                library.appendChild(card);
+            });
+
+            filterBooks();
+        }
+
+        // Remove Book
+        async function removeBook(id) {
+            if (!confirm("Are you sure you want to remove this text from the library?")) return;
+            const { error } = await supabase.from('books').delete().eq('id', id);
+            if (error) {
+                alert("Error removing book: " + error.message);
             } else {
-                const { data: publicUrlData } = supabase.storage
-                    .from('book-covers')
-                    .getPublicUrl(fileName);
-                coverUrl = publicUrlData.publicUrl;
+                await fetchAndRenderLibrary();
             }
         }
 
-        // Insert Record into Supabase PostgreSQL Table
-        const { data, error } = await supabase
-            .from('books')
-            .insert([{ title, review, relation, rating, cover_url: coverUrl }]);
-
-        if (error) {
-            alert("Error adding book: " + error.message);
-        } else {
-            // Reset Inputs & Refresh Display
-            titleInput.value = '';
-            reviewInput.value = '';
-            relationInput.value = '';
-            ratingInput.value = '';
-            coverInput.value = '';
-            fetchAndRenderLibrary();
-        }
-    });
-
-    // Fetch Books from Database & Render to UI
-    async function fetchAndRenderLibrary() {
-        const library = document.getElementById('libraryDisplay');
-        library.innerHTML = '<p style="color: var(--portal-teal);">Fetching cosmic archives...</p>';
-
-        const { data: books, error } = await supabase
-            .from('books')
-            .select('*')
-            .order('id', { ascending: false });
-
-        library.innerHTML = '';
-
-        if (error) {
-            console.error('Fetch Error:', error);
-            library.innerHTML = '<p style="color: #ff5555;">Failed to load library records.</p>';
-            return;
-        }
-
-        books.forEach(book => {
-            const card = document.createElement('div');
-            card.className = 'book-card';
-            card.dataset.title = (book.title || '').toLowerCase();
-            card.dataset.review = (book.review || '').toLowerCase();
-            card.dataset.relation = (book.relation || '').toLowerCase();
-            
-            card.innerHTML = `
-                <img class="book-cover" src="${book.cover_url || 'https://via.placeholder.com/100x150?text=No+Cover'}" alt="Cover">
-                <h3 class="book-title">${escapeHTML(book.title)}</h3>
-                <p class="star-rating">${'★'.repeat(Math.max(1, Math.min(5, book.rating || 5)))}</p>
-                <p class="review-text">${escapeHTML(book.review)}</p>
-                <p class="cosmic-relation">Infinity Relation: ${escapeHTML(book.relation)}</p>
-                <div class="card-actions">
-                    <button class="edit-btn" onclick="editBook(${book.id})">Edit</button>
-                    <button class="delete-btn" onclick="removeBook(${book.id})">Remove</button>
-                </div>
-            `;
-            library.appendChild(card);
-        });
-
-        filterBooks();
-    }
-
-    // Remove Book
-    async function removeBook(id) {
-        if (!confirm("Are you sure you want to remove this text from the library?")) return;
-        const { error } = await supabase.from('books').delete().eq('id', id);
-        if (error) {
-            alert("Error removing book: " + error.message);
-        } else {
-            fetchAndRenderLibrary();
-        }
-    }
-
-    // Edit Book
-    async function editBook(id) {
-        const { data: book, error: fetchErr } = await supabase.from('books').select('*').eq('id', id).single();
-        if (fetchErr || !book) return;
-
-        const newTitle = prompt("Edit Book Title:", book.title);
-        if (newTitle === null) return;
-        const newReview = prompt("Edit Review:", book.review);
-        if (newReview === null) return;
-        const newRelation = prompt("Edit Cosmic Relation:", book.relation);
-        if (newRelation === null) return;
-        const newRatingStr = prompt("Edit Rating (1-5 Stars):", book.rating);
-        if (newRatingStr === null) return;
-
-        const newRating = parseInt(newRatingStr, 10);
-
-        const { error } = await supabase
-            .from('books')
-            .update({
-                title: newTitle.trim() || book.title,
-                review: newReview.trim() || book.review,
-                relation: newRelation.trim() || book.relation,
-                rating: (!isNaN(newRating) && newRating >= 1 && newRating <= 5) ? newRating : book.rating
-            })
-            .eq('id', id);
-
-        if (error) {
-            alert("Error updating book: " + error.message);
-        } else {
-            fetchAndRenderLibrary();
-        }
-    }
-
-    // Search Filter
-    const searchInput = document.getElementById('searchBooks');
-    searchInput.addEventListener('input', filterBooks);
-
-    function filterBooks() {
-        const query = (searchInput.value || '').toLowerCase().trim();
-        const cards = document.querySelectorAll('.book-card');
-        cards.forEach(card => {
-            const title = card.dataset.title || '';
-            const review = card.dataset.review || '';
-            const relation = card.dataset.relation || '';
-            if (title.includes(query) || review.includes(query) || relation.includes(query)) {
-                card.style.display = 'block';
-            } else {
-                card.style.display = 'none';
+        // Edit Book
+        async function editBook(id) {
+            const { data: book, error: fetchErr } = await supabase.from('books').select('*').eq('id', id).single();
+            if (fetchErr || !book) {
+                alert("Could not load book for editing.");
+                return;
             }
-        });
-    }
 
-    function escapeHTML(str) {
-        if (!str) return '';
-        return str.replace(/[&<>'"]/g, tag => ({
-            '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;'
-        }[tag] || tag));
-    }
-</script>
+            const newTitle = prompt("Edit Book Title:", book.title);
+            if (newTitle === null) return;
+            const newReview = prompt("Edit Review:", book.review);
+            if (newReview === null) return;
+            const newRelation = prompt("Edit Cosmic Relation:", book.relation);
+            if (newRelation === null) return;
+            const newRatingStr = prompt("Edit Rating (1-5 Stars):", book.rating);
+            if (newRatingStr === null) return;
+
+            const newRating = parseInt(newRatingStr, 10);
+
+            const { error } = await supabase
+                .from('books')
+                .update({
+                    title: newTitle.trim() || book.title,
+                    review: newReview.trim() || book.review,
+                    relation: newRelation.trim() || book.relation,
+                    rating: (!isNaN(newRating) && newRating >= 1 && newRating <= 5) ? newRating : book.rating
+                })
+                .eq('id', id);
+
+            if (error) {
+                alert("Error updating book: " + error.message);
+            } else {
+                await fetchAndRenderLibrary();
+            }
+        }
+
+        // Search Filter
+        const searchInput = document.getElementById('searchBooks');
+        searchInput.addEventListener('input', filterBooks);
+
+        function filterBooks() {
+            const query = (searchInput.value || '').toLowerCase().trim();
+            const cards = document.querySelectorAll('.book-card');
+            cards.forEach(card => {
+                const title = card.dataset.title || '';
+                const review = card.dataset.review || '';
+                const relation = card.dataset.relation || '';
+                if (title.includes(query) || review.includes(query) || relation.includes(query)) {
+                    card.style.display = 'block';
+                } else {
+                    card.style.display = 'none';
+                }
+            });
+        }
+
+        function escapeHTML(str) {
+            if (!str) return '';
+            return String(str).replace(/[&<>'"]/g, tag => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;'
+            }[tag] || tag));
+        }
+    </script>
 </body>
 </html>
